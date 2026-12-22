@@ -1,6 +1,7 @@
 use structopt::lazy_static::lazy_static; // 1.3.0
-use regex::{Captures, Regex}; // 1.1.5
-use std::{collections::{HashMap, HashSet}, str::FromStr};
+use regex::{Captures, Regex};
+use tokio::task::JoinSet; // 1.1.5
+use std::{collections::{HashMap, HashSet}, str::FromStr, sync::Arc};
 
 
 // acc = (?P<first_term>(acc|-?\d+)) (?P<operator>[+-]) (?P<second_term>(acc|-?\d+))(?P<control> if (?P<control_first_term>(acc|-?\d+)) (?P<control_operator>[<>]) (?P<control_second_term>(acc|-?\d+)))?
@@ -10,7 +11,7 @@ lazy_static! {
     static ref RE: Regex = Regex::new(r"acc = (?P<first_term>(acc|-?\d+)) (?P<operator>[+-]) (?P<second_term>(acc|-?\d+))(?P<control> if (?P<control_first_term>(acc|-?\d+)) (?P<control_operator>[<>]) (?P<control_second_term>(acc|-?\d+)))?").unwrap();
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Term {
     Acc,
     Constant(i64)
@@ -34,7 +35,7 @@ impl Term {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Action {
     Plus(Term, Term),
     Minus(Term, Term),
@@ -76,7 +77,7 @@ impl Action {
 }
 
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Condition {
     LessThan(Term, Term),
     GreaterThan(Term, Term),
@@ -103,7 +104,7 @@ impl Condition {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Instruction {
     Statement(Action),
     Control(Action, Condition)
@@ -206,7 +207,13 @@ pub fn star_one (input: String) -> String {
     }).to_string()
 }
 
-pub fn star_two (input: String) -> String {
+
+async fn reverse_world (instruction: Arc<Instruction>, acc: i64) -> (Option<i64>, Option<i64>) {
+    instruction.execute_reverse(acc)
+}
+
+#[tokio::main]
+pub async fn star_two (input: String) -> String {
     // Need to work backwards somehow
     // Conditions lead to different branches
     //      one where it did happen
@@ -217,27 +224,32 @@ pub fn star_two (input: String) -> String {
     let mut worlds: HashSet<i64> = HashSet::new();
     worlds.insert(2026);
 
-    let instructions: Vec<Instruction> = input.lines().into_iter().map(| line | {
+    let instructions: Vec<Arc<Instruction>> = input.lines().into_iter().map(| line | {
         let instr = Instruction::from_str(line).unwrap();
         println!("{instr:?}");
-        instr
+        Arc::new(instr)
     }).collect();
 
     for instruction in instructions.iter().rev() {
 
         println!("{instruction:?} ({})", worlds.len());
 
+        let mut pool = JoinSet::new();
+
         let mut new_world_order: HashSet<i64> = HashSet::new();
         for world in &worlds {
+            pool.spawn(reverse_world(instruction.clone(), *world));
+        }
 
-            // println!("\tworld: {world}");
-
-            let (first_world, second_world) = instruction.execute_reverse(*world);
-            if let Some(fw) = first_world {
-                new_world_order.insert(fw);
-            }
-            if let Some(sw) = second_world {
-                new_world_order.insert(sw);
+        // Results arrive in completion order, not spawn order
+        while let Some(res) = pool.join_next().await {
+            if let Ok((first_world, second_world)) = res {
+                if let Some(fw) = first_world {
+                    new_world_order.insert(fw);
+                }
+                if let Some(sw) = second_world {
+                    new_world_order.insert(sw);
+                }
             }
         }
 

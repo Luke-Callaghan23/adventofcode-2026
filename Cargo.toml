@@ -6,3 +6,4 @@ edition = "2024"
 [dependencies]
 regex = "1.12.2"
 structopt = "0.3.26"
+tokio = { version = "1.55.0", features = ["full"] }
