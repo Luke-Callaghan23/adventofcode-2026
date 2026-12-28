@@ -1,7 +1,6 @@
 use structopt::lazy_static::lazy_static; // 1.3.0
 use regex::{Captures, Regex};
-use tokio::task::JoinSet; // 1.1.5
-use std::{collections::{HashMap, HashSet}, str::FromStr, sync::Arc};
+use std::{collections::{HashMap, HashSet}, str::FromStr};
 
 
 // acc = (?P<first_term>(acc|-?\d+)) (?P<operator>[+-]) (?P<second_term>(acc|-?\d+))(?P<control> if (?P<control_first_term>(acc|-?\d+)) (?P<control_operator>[<>]) (?P<control_second_term>(acc|-?\d+)))?
@@ -130,9 +129,9 @@ impl Instruction {
     // the world where it DID happen can't happen if, after the operation, acc DOES NOT meet the condition criteria
     // the world where it DID NOT happen can't happen if THE CURRENT ACC  acc DOES meet the condition criteria
 
-    fn execute_reverse (&self, acc: i64) -> (Option<i64>, Option<i64>) {
+    fn execute_reverse (&self, acc: i64) -> [Option<i64>; 2 ] {
         match self {
-            Instruction::Statement(action) => (Some(action.execute_reverse(acc)), None),
+            Instruction::Statement(action) => [Some(action.execute_reverse(acc)), None],
             Instruction::Control(action, condition) => {
                 
                 // Conditions lead to different branches
@@ -155,7 +154,7 @@ impl Instruction {
                     None
                 };
 
-                (first_world, second_world)
+                [first_world, second_world]
             },
         }
     }
@@ -208,10 +207,6 @@ pub fn star_one (input: String) -> String {
 }
 
 
-async fn reverse_world (instruction: Arc<Instruction>, acc: i64) -> (Option<i64>, Option<i64>) {
-    instruction.execute_reverse(acc)
-}
-
 #[tokio::main]
 pub async fn star_two (input: String) -> String {
     // Need to work backwards somehow
@@ -221,56 +216,35 @@ pub async fn star_two (input: String) -> String {
     // the world where it DID happen can't happen if, after the operation, acc DOES NOT meet the condition criteria
     // the world where it DID NOT happen can't happen if, after the operation, acc DOES meet the condition criteria
     
-    let mut worlds: HashSet<i64> = HashSet::new();
-    worlds.insert(2026);
+    let instructions: Vec<Instruction> = input.lines().into_iter()
+        .rev()
+        .map(| line | {
+            let instr = Instruction::from_str(line).unwrap();
+            println!("{instr:?}");
+            instr
+        }).collect();
 
-    let instructions: Vec<Arc<Instruction>> = input.lines().into_iter().map(| line | {
-        let instr = Instruction::from_str(line).unwrap();
-        println!("{instr:?}");
-        Arc::new(instr)
-    }).collect();
+    let mut stack: Vec<(usize, i64)> = Vec::new();
+    stack.push((0, 2026));
 
-    for instruction in instructions.iter().rev() {
+    let mut valid_starts: usize = 0;
 
-        println!("{instruction:?} ({})", worlds.len());
-
-        let mut pool = JoinSet::new();
-
-        let mut new_world_order: HashSet<i64> = HashSet::new();
-        for world in &worlds {
-            pool.spawn(reverse_world(instruction.clone(), *world));
+    while stack.len() > 0 {
+        let (instr_idx, world) = stack.pop().unwrap();
+        if instr_idx >= instructions.len() {
+            valid_starts += 1;
+            continue;
         }
 
-        // Results arrive in completion order, not spawn order
-        while let Some(res) = pool.join_next().await {
-            if let Ok((first_world, second_world)) = res {
-                if let Some(fw) = first_world {
-                    new_world_order.insert(fw);
-                }
-                if let Some(sw) = second_world {
-                    new_world_order.insert(sw);
-                }
+        let instruction = &instructions[instr_idx];
+        for res in instruction.execute_reverse(world) {
+            if let Some(nw) = res {
+                let next = (instr_idx + 1, nw);
+                stack.push(next);
             }
         }
-
-        // println!("{}", worlds.len());
-
-        // worlds = worlds.iter().filter(| i | !remove_worlds.contains(i)).map(|i| *i).collect();
-        // worlds = worlds.union(&new_world_order).map(|i| *i).collect();
-        worlds = new_world_order;
     }
 
-    // println!("{worlds:?}");
-
-    // let valid_worlds: Vec<i64> = worlds.into_iter().filter(| world | {
-    //     let res = instructions.iter().fold(*world, | acc, cur | {
-    //         cur.execute(acc)
-    //     });
-
-    //     res == 2026
-    // }).collect();
-    
-    let valid_worlds = worlds;
-    valid_worlds.len().to_string()
+    valid_starts.to_string()
 }
 

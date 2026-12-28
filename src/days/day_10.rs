@@ -1,8 +1,9 @@
 use core::fmt;
-use std::{collections::{HashMap, HashSet, VecDeque}, ops::Shl};
-use regex::{Captures, Regex}; // 1.1.5
+use std::collections::{HashMap, HashSet, VecDeque};
+use regex::Regex; // 1.1.5
+use std::hash::Hash;
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, PartialOrd, Ord)]
 struct Point(usize, usize);
 
 impl Point {
@@ -18,6 +19,17 @@ impl Point {
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 enum Direction {
     Up, Down, Left, Right
+}
+
+impl fmt::Display for Direction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", match self {
+            Direction::Up => 'U',
+            Direction::Down => 'D',
+            Direction::Left => 'L',
+            Direction::Right => 'R',
+        })
+    }
 }
 
 macro_rules! dti {
@@ -109,35 +121,35 @@ impl Grid {
 #[derive(Debug, Copy, Clone)]
 struct Vertex {
     point: Point,
-    open_borders: [ bool; 4 ],
 }
 
+#[allow(unused)]
 #[derive(Debug, Clone)]
-struct AStarVertex {
-    vertex: Point,
+struct AStarVertex<T: Eq + PartialEq + Ord + PartialOrd + Clone + Hash> {
+    vertex: T,
     g: usize,
     h: usize,
     f: usize,
-    path: Vec<Edge>
+    path: Vec<Direction>
 }
 
-impl Eq for AStarVertex {
+impl <T: Eq + PartialEq + Ord + PartialOrd + Clone + Hash> Eq for AStarVertex<T> {
 
 }
 
-impl PartialEq for AStarVertex {
+impl <T: Eq + PartialEq + Ord + PartialOrd + Clone + Hash> PartialEq for AStarVertex<T> {
     fn eq(&self, other: &Self) -> bool {
         self.vertex == other.vertex
     }
 }
 
-impl PartialOrd for AStarVertex {
+impl <T: Eq + PartialEq + Ord + PartialOrd + Clone + Hash> PartialOrd for AStarVertex<T> {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         self.f.partial_cmp(&other.f)
     }
 }
 
-impl Ord for AStarVertex {
+impl <T: Eq + PartialEq + Ord + PartialOrd + Clone + Hash> Ord for AStarVertex<T> {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.f.cmp(&other.f)
     }
@@ -148,11 +160,16 @@ struct Shelter {
     grid: Grid,
     start: Point,
     end: Point,
-    vertexes: HashMap<Point, Vertex>,
-    edges: Vec<Edge>,
     vertex_edge_map: HashMap<Point, Vec<Edge>>,
-    open: PriorityQueue<AStarVertex>,
-    closed: HashSet<Point>,
+}
+
+trait AStarSearch <T: Eq + PartialEq + Ord + PartialOrd + Clone + Hash> {
+    fn get_edges (&self, vertex: &AStarVertex<T>, end: &T) -> Option<Vec<AStarVertex<T>>>;
+    // fn get_open (&mut self) -> &mut PriorityQueue<AStarVertex<T>>;
+    // fn get_closed (&mut self) -> &mut HashSet<T>;
+
+    fn get_initial_vertex(&self) -> AStarVertex<T>;
+    fn get_end (&self) -> &T;
 }
 
 impl Shelter {
@@ -214,7 +231,6 @@ impl Shelter {
                         let pt = Point(col_idx, row_idx);
                         vertexes.insert(pt, Vertex { 
                             point: pt, 
-                            open_borders: open_borders
                         });
                         vertex_set.insert(pt);
                     }
@@ -292,106 +308,69 @@ impl Shelter {
             vertex_edge_map.insert(vertex.point, vertex_edges);
         }
 
-        let mut open_vertexes: PriorityQueue<AStarVertex> = PriorityQueue::new();
-        open_vertexes.push(AStarVertex { 
-            vertex: robot, 
-            g: 0, 
-            h: robot.manhattan_distance(&end), 
-            f: robot.manhattan_distance(&end), 
-            path: Vec::new()
-        });
-
         Self {
             grid,
-            edges: edges,
             start: robot,
             end: end,
-            vertexes,
-            closed: HashSet::new(),
-            open: open_vertexes,
             vertex_edge_map: vertex_edge_map
         }
     }
 
-    fn astar (&mut self) -> Option<Vec<Edge>> {
+    fn breadth_first_search (&self) -> HashMap<Point, usize> {
+        
+        let grid_width = self.grid.0[0].len() as i32;
+        let grid_height = self.grid.0.len() as i32;
+        
+        //     for &nxt in &adj[cur] { if parent[nxt].is_none() && nxt != src { parent[nxt] = Some(cur); q.push_back(nxt); } }
+        
+        let mut queue: VecDeque<Point> = VecDeque::new();
+        queue.push_back(self.end);
 
-        // println!("{:?}", self.start);
-        // println!("{:?}", self.end);
+        let mut dists: HashMap<Point, Vec<Point>> = HashMap::new();
+        dists.insert(self.end, Vec::new());
 
-        // for (v, _) in &self.vertexes {
-        //     println!("\t{v:?}");
-        // }
+        while let Some(vertex) = queue.pop_front() {
+            for (_dir_idx, (_direction, (x_off, y_off))) in dir_offsets!().iter().enumerate() {
+    
+                let (vx, vy) = (vertex.0 as i32, vertex.1 as i32);
 
-        // for (v, es) in &self.vertex_edge_map {
-        //     print!("{v:?} -> [");
-        //     for e in es {
-        //         print!("{e}, ");
-        //     }
-        //     println!("]");
-        // }
-
-        while self.open.len() > 0 {
-            let next = self.open.pop().unwrap();
-            if self.closed.contains(&next.vertex) {
-                // If we've already encountered this vertex before in the priority queue,
-                //      that means we've found a closer route to it in the past
-                // Meaning, any path from here out is necessarily longer than that other
-                //      route
-                continue;
-            }
-
-            self.closed.insert(next.vertex);
-
-            let edges = self.vertex_edge_map.get(&next.vertex);
-            if edges.is_none() {
-                continue;
-            }
-
-            for edge in edges.unwrap() {
-                let (other, direction) = if edge.a == next.vertex {
-                    (edge.b, edge.a_to_b)
-                }
-                else {
-                    (edge.a, edge.b_to_a)
-                };
-
-                if other == self.end {
-                    let mut path = next.path.clone();
-                    path.push(edge.clone());
-                    return Some(path);
-                }
-
-                if self.closed.contains(&other) {
-                    // Same as above, if we've been to this vertex before that means
-                    //      we already found a shorter route to it than this current one
+                let next_x = vx + x_off;
+                let next_y = vy + y_off;
+    
+                // If it goes out of bounds, it costs more to go this direction (because one robot will be idle)
+                if next_x < 0 || next_x >= grid_width || next_y < 0 || next_y >= grid_height {
                     continue;
                 }
 
-                let g = edge.weight;
-                let h = other.manhattan_distance(&self.end);
-                let f = g + h;
+                let next: Point = Point(next_x as usize, next_y as usize);
+                let cell = self.grid.cell_from_point(next);
+                if let ShelterCell::Wall | ShelterCell::End = cell{
+                    continue;
+                }
 
-                let mut path = next.path.clone();
-                path.push(edge.clone());
+                if dists.contains_key(&next) {
+                    continue;
+                }
 
-                let successor = AStarVertex {
-                    vertex: other,
-                    g: g,
-                    h: h,
-                    f: f,
-                    path,
-                };
-                self.open.push(successor);
+                let mut new_path = dists[&vertex].clone();
+                new_path.push(next);
+                dists.insert(next, new_path);
 
+                queue.push_back(next);
             }
         }
 
-        None
+        dists.into_iter().map(| (pt, path) | {
+            (pt, path.len())
+        }).collect()
     }
 }
 
+
 struct Region {
-    shelters: Vec<Shelter>
+    shelters: Vec<Shelter>,
+    known_astars: HashMap<(usize, Point), usize>,
+    end: Vec<Point>,
 }
 
 impl Region {
@@ -429,7 +408,7 @@ impl Region {
                         if char == '#' {
                             shelter_row.push(ShelterCell::Wall);
                         }
-                        else if char == '.' {
+                        else if char == '.' || char == ' ' {
                             shelter_row.push(ShelterCell::Open);
                         }
                         else if char == '@' {
@@ -457,20 +436,258 @@ impl Region {
             }
         }
 
-        Region { shelters }
+        let ends: Vec<Point> = shelters.iter().map(| shelter | {
+            shelter.end
+        }).collect();
+
+        Region { 
+            known_astars: HashMap::new(),
+            shelters: shelters,
+            end: ends,
+        }
     }
 
-    fn get_best_paths (self) -> Vec<Vec<Direction>> {
+
+    fn get_best_paths_individual (self) -> Vec<Vec<Direction>> {
         self.shelters.into_iter()
-            // .take(1)
             .map(| mut shelter | {
-                let path = shelter.astar().unwrap();
-                path.into_iter().map(| edge | {
-                    (0..edge.weight).map(|_| edge.a_to_b).collect::<Vec<Direction>>()
-                }).flatten().collect()
+                let mut astar = AStar::new(&mut shelter);
+                astar.astar().unwrap()
             }).collect()
     }
+
+    fn get_best_path (mut self) -> Vec<Direction> {
+        
+        for (shelter_idx, shelter) in self.shelters.iter().enumerate() {
+            let dists = shelter.breadth_first_search();
+            for (pt, dist) in dists {
+                self.known_astars.insert((shelter_idx, pt), dist);
+            }
+        }
+        
+        
+        let mut astar = AStar::new(&mut self);
+        astar.astar().unwrap()
+    }
 }
+
+
+
+
+
+impl AStarSearch<Point> for Shelter {
+
+    fn get_initial_vertex(&self) -> AStarVertex<Point> {
+        AStarVertex { 
+            vertex: self.start, 
+            g: 0, 
+            h: self.start.manhattan_distance(&self.end), 
+            f: self.start.manhattan_distance(&self.end), 
+            path: Vec::new()
+        }
+    }
+
+    fn get_edges (&self, vertex: &AStarVertex<Point>, end: &Point) -> Option<Vec<AStarVertex<Point>>> {
+        self.vertex_edge_map.get(&vertex.vertex).and_then(| edges | {
+            Some(edges.iter().map(| edge | {
+                let (other, direction) = if edge.a == vertex.vertex {
+                    (edge.b, edge.a_to_b)
+                }
+                else {
+                    (edge.a, edge.b_to_a)
+                };
+
+                
+                let g = edge.weight;
+                let h = other.manhattan_distance(end);
+                let f = g + h;
+
+                let mut path = vertex.path.clone();
+                for _ in 0..edge.weight {
+                    path.push(direction);
+                }
+
+                let successor = AStarVertex {
+                    vertex: other,
+                    g: g,
+                    h: h,
+                    f: f,
+                    path,
+                };
+                successor
+            }).collect())
+        })
+    }
+
+    fn get_end (&self) -> &Point {
+        &self.end
+    }
+}
+
+
+
+impl AStarSearch<Vec<Point>> for Region {
+
+    
+    fn get_initial_vertex(&self) -> AStarVertex<Vec<Point>> {
+        
+        let shelters = &self.shelters;
+        let starts: Vec<Point> = shelters.iter().map(| shelter | {
+            shelter.start
+        }).collect();
+        
+        let mut max_h = 0usize;
+        for shelter in shelters {
+            let h = shelter.start.manhattan_distance(&shelter.end);
+            if h > max_h {
+                max_h = h;
+            }
+        }
+
+        AStarVertex { 
+            vertex: starts.clone(), 
+            g: 0, 
+            h: max_h, 
+            f: max_h, 
+            path: Vec::new()
+        }
+    }
+
+    fn get_edges (&self, vertex: &AStarVertex<Vec<Point>>, _end: &Vec<Point>) -> Option<Vec<AStarVertex<Vec<Point>>>> {
+        if vertex.vertex.len() != self.shelters.len() {
+            panic!("get_edges received {} vertexes, but we have {} shelters", vertex.vertex.len(), self.shelters.len());
+        }
+
+        // Tuple of (cost of going this direction, total manhattan distances for new positions in that direction, and one point per shelter where we'd end up if we went this way)
+        let mut direction_costs: [(usize, usize, Vec<Point>); 4] = [ (usize::MAX, 0, vec![]), (usize::MAX, 0, vec![]), (usize::MAX, 0, vec![]), (usize::MAX, 0, vec![]) ];
+
+        for shelter_idx in 0..vertex.vertex.len() {
+            let vertex = &vertex.vertex[shelter_idx];
+            let shelter = &self.shelters[shelter_idx];
+
+            let grid_width = shelter.grid.0[0].len() as i32;
+            let grid_height = shelter.grid.0.len() as i32;
+
+            for (dir_idx, (_direction, (x_off, y_off))) in dir_offsets!().iter().enumerate() {
+
+                let (vx, vy) = (vertex.0 as i32, vertex.1 as i32);
+
+                let next_x = vx + x_off;
+                let next_y = vy + y_off;
+
+                let pt: Point;
+
+                // If it goes out of bounds, it costs more to go this direction (because one robot will be idle)
+                if next_x < 0 || next_x >= grid_width || next_y < 0 || next_y >= grid_height {
+                    pt = *vertex;
+                }
+                else {
+                    let next: Point = Point(next_x as usize, next_y as usize);
+                    let cell = shelter.grid.cell_from_point(next);
+    
+                    if let ShelterCell::Wall = cell {
+                        pt = *vertex;
+                    }
+                    else {
+                        pt = next;
+                    }
+                }
+
+                
+                let astar_lkp = (shelter_idx, pt);
+                let heuristic = *self.known_astars.get(&astar_lkp).unwrap();
+
+                if heuristic > direction_costs[dir_idx].1 {
+                    direction_costs[dir_idx].1 = heuristic;
+                }
+                direction_costs[dir_idx].2.push(pt);
+            }
+
+            
+        }
+
+        let directions = directions!();
+
+        let mut result: Vec<AStarVertex<Vec<Point>>> = Vec::new();
+        for (dir_idx, (_move_cost, heuristic_cost, next_vertexes)) in direction_costs.into_iter().enumerate() {
+
+            let mut path = vertex.path.clone();
+            path.push(directions[dir_idx]);
+
+            let astar_vertex: AStarVertex<Vec<Point>> = AStarVertex {
+                vertex: next_vertexes,
+                g: path.len(),
+                h: heuristic_cost,
+                f: path.len() + heuristic_cost,
+                path: path,
+            };
+            result.push(astar_vertex);
+        }
+
+        Some(result)
+    }
+
+    fn get_end (&self) -> &Vec<Point> {
+        &self.end
+    }
+    
+}
+
+
+struct AStar <'a, T: Eq + PartialEq + Ord + PartialOrd + Clone + Hash> {
+    graph: &'a dyn AStarSearch<T>,
+    open: PriorityQueue<AStarVertex<T>>,
+    closed: HashSet<T>,
+}
+
+impl <'a, T: Eq + PartialEq + Ord + PartialOrd + Clone + Hash> AStar<'a, T> {
+
+    fn new (graph: &'a dyn AStarSearch<T>) -> Self {
+        let mut open_vertexes: PriorityQueue<AStarVertex<T>> = PriorityQueue::new();
+        open_vertexes.push(graph.get_initial_vertex());
+        Self { graph, open: open_vertexes, closed: HashSet::new() }
+    }
+
+    fn astar (&mut self) -> Option<Vec<Direction>> {
+
+        while self.open.len() > 0 {
+            let next = self.open.pop().unwrap();
+            if self.closed.contains(&next.vertex) {
+                // If we've already encountered this vertex before in the priority queue,
+                //      that means we've found a closer route to it in the past
+                // Meaning, any path from here out is necessarily longer than that other
+                //      route
+                continue;
+            }
+    
+            self.closed.insert(next.vertex.clone());
+    
+            let edges = self.graph.get_edges(&next, self.graph.get_end());
+            if edges.is_none() {
+                continue;
+            }
+    
+            for astar_vertex in edges.unwrap() {
+                let other = astar_vertex.vertex.clone();
+    
+                if &other == self.graph.get_end() {
+                    return Some(astar_vertex.path);
+                }
+    
+                if self.closed.contains(&other) {
+                    // Same as above, if we've been to this vertex before that means
+                    //      we already found a shorter route to it than this current one
+                    continue;
+                }
+    
+                self.open.push(astar_vertex);
+            }
+        }
+    
+        None
+    }
+
+}    
 
 
 #[derive(Debug)]
@@ -517,7 +734,7 @@ pub fn star_one (input: String) -> String {
         // println!("{:?}", region.get_best_paths());
         // todo!()
 
-        let paths = region.get_best_paths();
+        let paths = region.get_best_paths_individual();
         total_path_length *= paths.iter().fold(0, | acc, cur | {
             acc + cur.len()
         });
@@ -528,6 +745,19 @@ pub fn star_one (input: String) -> String {
 }
 
 pub fn star_two (input: String) -> String {
-    todo!()
+    
+    let two_line_re = Regex::new(r"(\r)?\n(\r)?\n").unwrap();
+
+    let regions = two_line_re.split(&input[..]);
+
+    let mut total_path_length: usize = 1;
+    for region in regions {
+        let region = Region::from_source(region);
+        let path = region.get_best_path();
+        total_path_length *= path.len();
+    }
+
+
+    total_path_length.to_string()
 }
 
